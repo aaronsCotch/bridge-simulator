@@ -359,7 +359,11 @@ Visual movement is amplified 30× for demonstration.
 const BASE_URL =
 "https://raw.githubusercontent.com/aaronsCotch/bridge-simulator/main/";
 
-const BRIDGE_FILE = "2bridges.glb";
+const LEFT_BRIDGE_FILE =
+"golden%20bridge%20left.glb";
+
+const RIGHT_BRIDGE_FILE =
+"golden%20bridge%20right.glb";
 
 const LEFT_JOINT_FILE =
 "left%20inter%20joint.glb";
@@ -374,6 +378,8 @@ const VISUAL_AMPLIFICATION = 30;
 const DECK_DEPTH = 2;
 const BASE_CLOSING_OFFSET = 0.35;
 const INITIAL_JOINT_GAP = 0;
+const JOINT_VERTICAL_OFFSET_MODEL_UNITS = 12;
+const JOINT_TOOTH_ENGAGEMENT = 0.7;
 
 // ========================================
 // HTML ELEMENTS
@@ -582,7 +588,7 @@ directional.intensity = 0.8;
 
 const ground = BABYLON.MeshBuilder.CreateGround(
     "ground",
-    {width:160,height:100},
+    {width:160,height:100,subdivisions:96,updatable:true},
     scene
 );
 
@@ -591,10 +597,152 @@ const groundMat = new BABYLON.StandardMaterial(
     scene
 );
 
-groundMat.diffuseColor =
-new BABYLON.Color3(0.16,0.25,0.23);
+const waterTexture = new BABYLON.DynamicTexture(
+    "waterTexture",
+    {width:512,height:512},
+    scene,
+    false
+);
+const waterContext = waterTexture.getContext();
+waterContext.fillStyle = "#1a5d6e";
+waterContext.fillRect(0,0,512,512);
+waterContext.lineCap = "round";
+
+for(let row=0;row<32;row++){
+    const phase = row/32*Math.PI*2;
+
+    for(let layer=0;layer<2;layer++){
+        waterContext.beginPath();
+
+        for(let column=0;column<=128;column++){
+            const x = column*4;
+            const y =
+                row*16 +
+                Math.sin(x/512*Math.PI*6+phase)*2.8 +
+                Math.sin(x/512*Math.PI*14-phase*2)*1.3 +
+                layer*5;
+
+            if(column===0){
+                waterContext.moveTo(x,y);
+            }else{
+                waterContext.lineTo(x,y);
+            }
+        }
+
+        const brightCrest = layer===0 && row%7===0;
+        waterContext.strokeStyle = brightCrest
+            ? "rgba(220,250,255,0.34)"
+            : layer===0
+                ? "rgba(155,225,230,0.18)"
+                : "rgba(5,35,52,0.22)";
+        waterContext.lineWidth = brightCrest ? 2.5 : layer===0 ? 1.5 : 2;
+        waterContext.stroke();
+    }
+}
+
+waterTexture.update(false);
+waterTexture.uScale = 8;
+waterTexture.vScale = 6;
+waterTexture.wrapU = BABYLON.Texture.WRAP_ADDRESSMODE;
+waterTexture.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
+
+groundMat.diffuseTexture = waterTexture;
+groundMat.diffuseColor = new BABYLON.Color3(0.8,0.92,1);
+groundMat.specularColor = new BABYLON.Color3(0.28,0.4,0.48);
+groundMat.specularPower = 128;
 
 ground.material = groundMat;
+
+const waterBasePositions = ground.getVerticesData(
+    BABYLON.VertexBuffer.PositionKind
+);
+const waterIndices = ground.getIndices();
+
+if(!waterBasePositions || !waterIndices){
+    throw new Error("Could not initialize animated water geometry.");
+}
+
+const waterPositions = waterBasePositions.slice();
+const waterNormals = [];
+const gravity = 9.81;
+const waterWaves = [
+    {
+        directionX:0.8,directionZ:0.6,
+        wavelength:28,amplitude:1.15,choppiness:0.62,phaseOffset:0
+    },
+    {
+        directionX:-0.5,directionZ:0.866,
+        wavelength:17,amplitude:0.65,choppiness:0.65,phaseOffset:1.7
+    },
+    {
+        directionX:0.94,directionZ:-0.342,
+        wavelength:10,amplitude:0.32,choppiness:0.72,phaseOffset:-0.9
+    },
+    {
+        directionX:0.3,directionZ:-0.954,
+        wavelength:6,amplitude:0.12,choppiness:0.8,phaseOffset:2.4
+    }
+].map(wave=>{
+    const waveNumber = 2*Math.PI/wave.wavelength;
+
+    return {
+        ...wave,
+        waveNumber,
+        angularFrequency:Math.sqrt(gravity*waveNumber)
+    };
+});
+const waterAnimationStart = performance.now();
+
+scene.onBeforeRenderObservable.add(()=>{
+    const elapsed = (performance.now()-waterAnimationStart)/1000;
+
+    for(let i=0;i<waterBasePositions.length;i+=3){
+        const x = waterBasePositions[i];
+        const z = waterBasePositions[i+2];
+        let height = waterBasePositions[i+1];
+        let horizontalX = 0;
+        let horizontalZ = 0;
+
+        for(const wave of waterWaves){
+            const phase =
+                wave.waveNumber *
+                (wave.directionX*x+wave.directionZ*z) -
+                wave.angularFrequency*elapsed +
+                wave.phaseOffset;
+            const crest = Math.cos(phase);
+
+            height += wave.amplitude*Math.sin(phase);
+            horizontalX +=
+                wave.directionX*wave.amplitude*wave.choppiness*crest;
+            horizontalZ +=
+                wave.directionZ*wave.amplitude*wave.choppiness*crest;
+        }
+
+        waterPositions[i] = x+horizontalX;
+        waterPositions[i+1] = height;
+        waterPositions[i+2] = z+horizontalZ;
+    }
+
+    BABYLON.VertexData.ComputeNormals(
+        waterPositions,
+        waterIndices,
+        waterNormals
+    );
+
+    ground.updateVerticesData(
+        BABYLON.VertexBuffer.PositionKind,
+        waterPositions,
+        false
+    );
+    ground.updateVerticesData(
+        BABYLON.VertexBuffer.NormalKind,
+        waterNormals,
+        false
+    );
+
+    waterTexture.uOffset = (elapsed*0.012)%1;
+    waterTexture.vOffset = (elapsed*0.008)%1;
+});
 
 // ========================================
 // TRANSFORM ROOTS
@@ -644,6 +792,7 @@ let modelsReady = false;
 
 let bridgeDeckLocalY = null;
 let bridgeDeckWidthLocal = null;
+let bridgeOuterWidthLocal = null;
 
 // ========================================
 // COORDINATE CONVERSION
@@ -691,6 +840,7 @@ async function importBridge(filename,parent){
     for(const mesh of meshes){
 
         mesh.computeWorldMatrix(true);
+        bridgeOriginalMaterials.set(mesh,mesh.material);
 
         const world = mesh.getWorldMatrix().clone();
 
@@ -1014,6 +1164,8 @@ function findDeckSurfaceY(meshes){
 
     const centralHeights = [];
     const fallbackHeights = [];
+    const centralSurfaceZ = [];
+    const fallbackSurfaceZ = [];
 
     for(const mesh of meshes){
 
@@ -1076,10 +1228,12 @@ function findDeckSurfaceY(meshes){
 
             if(Math.abs(centerX) < MODEL_WIDTH*0.10){
                 centralHeights.push(centerY);
+                centralSurfaceZ.push(...points.map(point=>point.z));
             }
 
             if(Math.abs(centerX) < MODEL_WIDTH*0.45){
                 fallbackHeights.push(centerY);
+                fallbackSurfaceZ.push(...points.map(point=>point.z));
             }
         }
     }
@@ -1104,6 +1258,14 @@ function findDeckSurfaceY(meshes){
 
     const lowestY = heights[0];
     const highestY = heights[heights.length-1];
+    const surfaceZ = centralHeights.length
+        ? centralSurfaceZ
+        : fallbackSurfaceZ;
+    const deckWidth = Math.max(...surfaceZ)-Math.min(...surfaceZ);
+
+    if(!Number.isFinite(deckWidth) || deckWidth <= 0){
+        throw new Error("Could not measure bridge deck width.");
+    }
 //Fixes 
     console.log("DECK HEIGHT:",deckHeight);
     console.log("LOWEST FACE:",lowestY);
@@ -1112,6 +1274,7 @@ function findDeckSurfaceY(meshes){
 
     return {
         deckHeight,
+        deckWidth,
         lowestY,
         highestY,
         faceCount:heights.length
@@ -1226,6 +1389,7 @@ function positionJoint(wrapper, meshes, side) {
 
     if (
         !Number.isFinite(bridgeDeckWidthLocal) ||
+        !Number.isFinite(bridgeOuterWidthLocal) ||
         !Number.isFinite(bridgeDeckLocalY)
     ) {
         throw new Error("Bridge deck dimensions are not ready.");
@@ -1254,12 +1418,21 @@ function positionJoint(wrapper, meshes, side) {
         throw new Error(side + " joint has invalid dimensions.");
     }
 
-    const targetWidth = bridgeDeckWidthLocal * 0.90;
-    const scale = targetWidth / size.z;
+    const lengthAndHeightScale =
+        bridgeOuterWidthLocal * 0.90 / size.z;
+    const widthScale = bridgeDeckWidthLocal / size.z;
 
-    wrapper.scaling.setAll(scale);
+    wrapper.scaling.set(
+        lengthAndHeightScale,
+        lengthAndHeightScale,
+        widthScale
+    );
 
-    const scaledSize = size.scale(scale);
+    const scaledSize = new BABYLON.Vector3(
+        size.x * lengthAndHeightScale,
+        size.y * lengthAndHeightScale,
+        size.z * widthScale
+    );
 
 const JOINT_INWARD_OFFSET = 0.1;
 
@@ -1270,22 +1443,130 @@ const targetCenterX =
       + scaledSize.x * 0.05 - JOINT_INWARD_OFFSET;
     const targetCenterY =
         bridgeDeckLocalY - scaledSize.y / 4 - 2 +
-        (side === "left" ? scaledSize.y * 0.025 : 0);
+        JOINT_VERTICAL_OFFSET_MODEL_UNITS;
     const targetCenterZ =
         worldToBridge(BABYLON.Vector3.Zero()).z;
 
     const direction = side === "left" ? 1 : -0.9;
 
     wrapper.position.set(
-        targetCenterX + direction * center.x * scale,
-        targetCenterY - center.y * scale,
-        targetCenterZ + center.z * scale
+        targetCenterX + direction * center.x * lengthAndHeightScale,
+        targetCenterY - center.y * lengthAndHeightScale,
+        targetCenterZ + center.z * widthScale
     );
 
     wrapper.computeWorldMatrix(true);
 
     console.log(side + " joint position:", wrapper.position);
 }
+
+function getJointWorldBounds(meshes){
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+
+    for(const mesh of meshes){
+        mesh.computeWorldMatrix(true);
+
+        const bounds =
+        mesh.getBoundingInfo().boundingBox;
+
+        minX = Math.min(minX,bounds.minimumWorld.x);
+        maxX = Math.max(maxX,bounds.maximumWorld.x);
+        minZ = Math.min(minZ,bounds.minimumWorld.z);
+        maxZ = Math.max(maxZ,bounds.maximumWorld.z);
+    }
+
+    if(
+        !Number.isFinite(minX) ||
+        !Number.isFinite(maxX) ||
+        !Number.isFinite(minZ) ||
+        !Number.isFinite(maxZ)
+    ){
+        throw new Error("Could not measure joint tooth positions.");
+    }
+
+    return {minX,maxX,minZ,maxZ};
+}
+
+function moveJointInWorld(wrapper,distance){
+
+    const parent = wrapper.parent;
+    if(!parent){
+        throw new Error("Joint wrapper has no bridge parent.");
+    }
+
+    parent.computeWorldMatrix(true);
+
+    const inverseParent =
+    parent.getWorldMatrix().clone();
+
+    inverseParent.invert();
+
+    const localDistance =
+    BABYLON.Vector3.TransformNormal(
+        distance,
+        inverseParent
+    );
+
+    wrapper.position.addInPlace(localDistance);
+    wrapper.computeWorldMatrix(true);
+}
+
+function alignJointTeeth(
+    leftWrapper,
+    leftMeshes,
+    rightWrapper,
+    rightMeshes
+){
+
+    bridgeRoot.computeWorldMatrix(true);
+    const deckCenterZ = bridgeRoot.getAbsolutePosition().z;
+
+    for(const [wrapper,meshes] of [
+        [leftWrapper,leftMeshes],
+        [rightWrapper,rightMeshes]
+    ]){
+        const bounds = getJointWorldBounds(meshes);
+        const centerZ = (bounds.minZ+bounds.maxZ)/2;
+
+        moveJointInWorld(
+            wrapper,
+            new BABYLON.Vector3(0,0,deckCenterZ-centerZ)
+        );
+    }
+
+    const leftBounds = getJointWorldBounds(leftMeshes);
+    const rightBounds = getJointWorldBounds(rightMeshes);
+
+    // Keep the teeth engaged while leaving the holes and tooth tips visible.
+    const toothOverlap =
+    Math.min(
+        leftBounds.maxX-leftBounds.minX,
+        rightBounds.maxX-rightBounds.minX
+    )*JOINT_TOOTH_ENGAGEMENT;
+
+    moveJointInWorld(
+        leftWrapper,
+        new BABYLON.Vector3(
+            toothOverlap/2-leftBounds.maxX,
+            0,
+            0
+        )
+    );
+
+    moveJointInWorld(
+        rightWrapper,
+        new BABYLON.Vector3(
+            -toothOverlap/2-rightBounds.minX,
+            0,
+            0
+        )
+    );
+}
+
 // ========================================
 // LOAD MODELS
 // ========================================
@@ -1294,10 +1575,21 @@ try{
 
     status.textContent = "Loading bridge model...";
 
-    const bridgeMeshes = await importBridge(
-        BRIDGE_FILE,
-        bridgeRoot
+    // The exported GLB transforms place the left-named model on positive X.
+    const leftBridgeMeshes = await importBridge(
+        RIGHT_BRIDGE_FILE,
+        leftBridgeRoot
     );
+
+    const rightBridgeMeshes = await importBridge(
+        LEFT_BRIDGE_FILE,
+        rightBridgeRoot
+    );
+
+    const bridgeMeshes = [
+        ...leftBridgeMeshes,
+        ...rightBridgeMeshes
+    ];
 
     // Measure original bridge dimensions.
 
@@ -1331,8 +1623,7 @@ try{
         throw new Error("Invalid bridge dimensions.");
     }
 
-    // Store bridge width before scaling.
-    bridgeDeckWidthLocal = maxZ-minZ;
+    bridgeOuterWidthLocal = maxZ-minZ;
 
     // Normalize bridge length.
     const modelScale = MODEL_WIDTH/width;
@@ -1355,6 +1646,7 @@ try{
     const deckData = findDeckSurfaceY(bridgeMeshes);
 
     bridgeDeckLocalY = deckData.deckHeight;
+    bridgeDeckWidthLocal = deckData.deckWidth;
 
     debugHeight.textContent =
         "Deck: " + deckData.deckHeight.toFixed(4) +
@@ -1366,11 +1658,6 @@ try{
     "Detected deck height: " + bridgeDeckLocalY.toFixed(4);
 
     console.log("DECK DATA:",deckData);
-
-    // Split bridge.
-    status.textContent = "Separating bridge halves...";
-
-    splitBridgeGeometry(bridgeMeshes);
 
     bridgeReady = true;
     updateSimulation();
@@ -1404,6 +1691,13 @@ try{
         rightJointRoot,
         rightMeshes,
         "right"
+    );
+
+    alignJointTeeth(
+        leftJointRoot,
+        leftMeshes,
+        rightJointRoot,
+        rightMeshes
     );
 
     modelsReady = true;
@@ -1459,7 +1753,7 @@ function updateSimulation(){
 
     const movementPerSide =
     (movementPerSideMm/1000/(BRIDGE_LENGTH/2))*
-    MODEL_WIDTH*
+    (MODEL_WIDTH/2)*
     VISUAL_AMPLIFICATION;
 
     bridgeHeatMaterial.setFloat("temperature",temperature);
